@@ -1,0 +1,93 @@
+---
+# Installs a GitHub Actions self-hosted runner next to Floci.
+# GitHub's own machines cannot reach Floci on your computer, so the jobs
+# that push images or run Terraform must run here.
+#
+# Run:
+#   read -rsp 'Runner token: ' RUNNER_TOKEN; export RUNNER_TOKEN
+#   ansible-playbook runner.yml --ask-become-pass -e repo_url=https://github.com/<you>/micro-service
+- name: Install the GitHub Actions runner
+  hosts: devops
+  become: true
+  vars:
+    runner_token: "{{ lookup('ansible.builtin.env', 'RUNNER_TOKEN') }}"
+    runner_arch: "{{ {'x86_64': 'x64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+
+  tasks:
+    - name: Check whether the runner is already registered
+      ansible.builtin.stat:
+        path: "{{ runner_dir }}/.runner"
+      register: runner_config
+
+    - name: Check the inputs
+      ansible.builtin.assert:
+        that:
+          - repo_url is defined
+          - runner_token | length > 0
+        fail_msg: Pass -e repo_url=... and export RUNNER_TOKEN first.
+      when: not runner_config.stat.exists
+
+    - name: Create the runner user
+      ansible.builtin.user:
+        name: "{{ runner_user }}"
+        shell: /bin/bash
+        groups: docker
+        append: true
+
+    - name: Create the runner folder
+      ansible.builtin.file:
+        path: "{{ runner_dir }}"
+        state: directory
+        owner: "{{ runner_user }}"
+        group: "{{ runner_user }}"
+        mode: "0755"
+
+    - name: Download and unpack the runner
+      ansible.builtin.unarchive:
+        src: "https://github.com/actions/runner/releases/download/v{{ runner_version }}/actions-runner-linux-{{ runner_arch }}-{{ runner_version }}.tar.gz"
+        dest: "{{ runner_dir }}"
+        remote_src: true
+        owner: "{{ runner_user }}"
+        group: "{{ runner_user }}"
+        creates: "{{ runner_dir }}/config.sh"
+
+    - name: Install the libraries the runner needs
+      ansible.builtin.command: ./bin/installdependencies.sh
+      args:
+        chdir: "{{ runner_dir }}"
+      when: not runner_config.stat.exists
+      changed_when: true
+
+    - name: Register the runner with the repository
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - "{{ runner_user }}"
+          - --
+          - ./config.sh
+          - --unattended
+          - --replace
+          - --url
+          - "{{ repo_url }}"
+          - --token
+          - "{{ runner_token }}"
+          - --name
+          - "{{ ansible_facts['hostname'] }}-floci"
+          - --labels
+          - "{{ runner_labels }}"
+        chdir: "{{ runner_dir }}"
+        creates: "{{ runner_dir }}/.runner"
+      no_log: true
+
+    - name: Install the runner as a service
+      ansible.builtin.command: "./svc.sh install {{ runner_user }}"
+      args:
+        chdir: "{{ runner_dir }}"
+        creates: "{{ runner_dir }}/.service"
+
+    - name: Start the runner service
+      ansible.builtin.command: ./svc.sh start
+      args:
+        chdir: "{{ runner_dir }}"
+      changed_when: false

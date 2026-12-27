@@ -1,0 +1,15 @@
+---
+# User that will run docker / kubectl / terraform by hand
+devops_user: "{{ lookup('ansible.builtin.env', 'SUDO_USER') | default(lookup('ansible.builtin.env', 'USER'), true) }}"
+
+# Pinned versions - change here, then run the playbook again
+kubectl_version: v1.36.8
+helm_version: v3.22.2
+argocd_version: v3.6.7
+velero_version: v1.18.2
+
+# GitHub Actions self-hosted runner (used only by runner.yml)
+runner_version: 2.339.1
+runner_user: ghrunner
+runner_dir: /opt/actions-runner
+runner_labels: floci

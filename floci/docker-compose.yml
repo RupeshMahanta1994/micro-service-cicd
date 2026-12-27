@@ -1,0 +1,34 @@
+# Floci = local AWS emulator. Replaces the real AWS account in this project.
+# Every port is published on 127.0.0.1 only: anyone who can reach Floci can call its APIs.
+services:
+  floci:
+    image: floci/floci:2.7.0
+    container_name: floci
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4566:4566"      # all AWS APIs + ECR push/pull
+      - "127.0.0.1:80:80"          # load balancer HTTP listener
+      - "127.0.0.1:443:443"        # load balancer HTTPS listener
+      - "127.0.0.1:5353:53/udp"    # Route 53 DNS answers
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # EKS and ECR run as real containers
+      - floci-data:/app/data
+    environment:
+      FLOCI_DEFAULT_REGION: ap-south-1
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_DOCKER_NETWORK: floci_default
+      FLOCI_HOSTNAME: localhost.floci.io
+      FLOCI_TLS_ENABLED: "true"              # needed for HTTPS and for IRSA (Velero)
+      FLOCI_SERVICES_ECR_URI_STYLE: path     # Docker 29+ pushes over HTTP only to "localhost"
+    networks:
+      floci_default:
+        aliases:
+          - localhost.floci.io
+
+networks:
+  floci_default:
+    name: floci_default
+
+volumes:
+  floci-data:
+    name: floci-data

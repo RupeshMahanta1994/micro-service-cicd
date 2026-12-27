@@ -1,0 +1,19 @@
+# Same settings as the "+ NEW APP" form in the Argo CD UI.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: project
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/gsharma1298/micro-service.git
+    targetRevision: HEAD
+    path: kubernetes-files
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: prod
+  syncPolicy:
+    automated: {}
+    syncOptions:
+      - CreateNamespace=true

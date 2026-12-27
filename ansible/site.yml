@@ -1,0 +1,199 @@
+---
+# Installs every tool this project needs on Ubuntu 22.04 / 24.04.
+# Run:  ansible-playbook site.yml --ask-become-pass
+- name: Install DevOps tools on Ubuntu
+  hosts: devops
+  become: true
+  vars:
+    deb_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+
+  pre_tasks:
+    - name: Stop if this is not Ubuntu
+      ansible.builtin.assert:
+        that: ansible_facts['distribution'] == 'Ubuntu'
+        fail_msg: This playbook supports Ubuntu only.
+
+  handlers:
+    - name: Load the inotify limits
+      ansible.builtin.command: sysctl -p /etc/sysctl.d/99-floci-eks.conf
+      changed_when: true
+
+  tasks:
+    - name: Install packages from the Ubuntu repositories
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - dnsutils
+          - docker.io
+          - docker-buildx
+          - docker-compose-v2
+          - git
+          - gnupg
+          - jq
+          - maven
+          - openjdk-21-jdk
+          - python3-debian
+          - tar
+          - unzip
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Start Docker and enable it at boot
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Let the devops user run docker without sudo
+      ansible.builtin.user:
+        name: "{{ devops_user }}"
+        groups: docker
+        append: true
+
+    - name: Raise inotify limits (two k3s clusters run out of the defaults)
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-floci-eks.conf
+        content: |
+          fs.inotify.max_user_instances = 1024
+          fs.inotify.max_user_watches = 524288
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Load the inotify limits
+
+    - name: Add the local names Terraform uses for Floci
+      # The S3 Control API is called as <account-id>.localhost
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: 127.0.0.1 000000000000.localhost localhost.floci.io # floci
+        state: present
+
+    - name: Add the HashiCorp apt repository
+      ansible.builtin.deb822_repository:
+        name: hashicorp
+        types: deb
+        uris: https://apt.releases.hashicorp.com
+        suites: "{{ ansible_facts['distribution_release'] }}"
+        components: main
+        architectures: "{{ deb_arch }}"
+        signed_by: https://apt.releases.hashicorp.com/gpg
+      register: hashicorp_repo
+
+    - name: Add the Trivy apt repository
+      ansible.builtin.deb822_repository:
+        name: trivy
+        types: deb
+        uris: https://aquasecurity.github.io/trivy-repo/deb
+        suites: generic
+        components: main
+        architectures: "{{ deb_arch }}"
+        signed_by: https://aquasecurity.github.io/trivy-repo/deb/public.key
+      register: trivy_repo
+
+    - name: Refresh apt after adding repositories
+      ansible.builtin.apt:
+        update_cache: true
+      when: hashicorp_repo is changed or trivy_repo is changed
+
+    - name: Install Terraform and Trivy
+      ansible.builtin.apt:
+        name:
+          - terraform
+          - trivy
+        state: present
+
+    - name: Create the download folder
+      ansible.builtin.file:
+        path: /opt/devops-downloads
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install kubectl
+      ansible.builtin.get_url:
+        url: "https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/{{ deb_arch }}/kubectl"
+        checksum: "sha256:https://dl.k8s.io/release/{{ kubectl_version }}/bin/linux/{{ deb_arch }}/kubectl.sha256"
+        dest: /usr/local/bin/kubectl
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the Argo CD CLI
+      ansible.builtin.get_url:
+        url: "https://github.com/argoproj/argo-cd/releases/download/{{ argocd_version }}/argocd-linux-{{ deb_arch }}"
+        dest: /usr/local/bin/argocd
+        owner: root
+        group: root
+        mode: "0755"
+        force: true
+
+    - name: Create a folder per archive
+      ansible.builtin.file:
+        path: "/opt/devops-downloads/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "helm-{{ helm_version }}"
+        - "velero-{{ velero_version }}"
+
+    - name: Download and unpack Helm
+      ansible.builtin.unarchive:
+        src: "https://get.helm.sh/helm-{{ helm_version }}-linux-{{ deb_arch }}.tar.gz"
+        dest: "/opt/devops-downloads/helm-{{ helm_version }}"
+        remote_src: true
+        extra_opts: [--strip-components=1]
+        creates: "/opt/devops-downloads/helm-{{ helm_version }}/helm"
+
+    - name: Download and unpack Velero
+      ansible.builtin.unarchive:
+        src: "https://github.com/velero-io/velero/releases/download/{{ velero_version }}/velero-{{ velero_version }}-linux-{{ deb_arch }}.tar.gz"
+        dest: "/opt/devops-downloads/velero-{{ velero_version }}"
+        remote_src: true
+        extra_opts: [--strip-components=1]
+        creates: "/opt/devops-downloads/velero-{{ velero_version }}/velero"
+
+    - name: Put Helm and Velero on the PATH
+      ansible.builtin.copy:
+        src: "/opt/devops-downloads/{{ item.dir }}/{{ item.name }}"
+        dest: "/usr/local/bin/{{ item.name }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - { name: helm, dir: "helm-{{ helm_version }}" }
+        - { name: velero, dir: "velero-{{ velero_version }}" }
+
+    - name: Download and unpack the AWS CLI v2 installer
+      ansible.builtin.unarchive:
+        src: "https://awscli.amazonaws.com/awscli-exe-linux-{{ ansible_facts['architecture'] }}.zip"
+        dest: /opt/devops-downloads
+        remote_src: true
+        creates: /opt/devops-downloads/aws/install
+
+    - name: Install the AWS CLI v2
+      ansible.builtin.command: /opt/devops-downloads/aws/install
+      args:
+        creates: /usr/local/bin/aws
+
+    - name: Check every tool
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - git --version
+        - java -version
+        - mvn -v
+        - docker --version
+        - docker compose version
+        - terraform -version
+        - trivy --version
+        - aws --version
+        - kubectl version --client
+        - helm version --short
+        - argocd version --client --short
+        - velero version --client-only
+      changed_when: false
